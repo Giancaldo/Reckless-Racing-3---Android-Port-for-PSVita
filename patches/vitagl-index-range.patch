@@ -1,0 +1,75 @@
+diff --git a/source/custom_shaders.c b/source/custom_shaders.c
+index eafb573..15fcf25 100644
+--- a/source/custom_shaders.c
++++ b/source/custom_shaders.c
+@@ -1154,6 +1154,7 @@ GLboolean _glDrawArrays_CustomShadersIMPL(GLint first, GLsizei count, GLboolean
+ 	return GL_TRUE;
+ }
+ 
++GLboolean vgl_index_range_opt = GL_TRUE; // RR3: set to GL_FALSE to get the original behaviour
+ GLboolean _glDrawElements_CustomShadersIMPL(uint16_t *idx_buf, GLsizei count, uint32_t top_idx, uint32_t base_idx, SceGxmIndexSource index_type) {
+ #ifdef HAVE_PROFILING
+ 	uint32_t draw_start = sceKernelGetProcessTimeLow();
+@@ -1294,13 +1295,18 @@ GLboolean _glDrawElements_CustomShadersIMPL(uint16_t *idx_buf, GLsizei count, ui
+ #endif
+ 
+ 	// Detecting highest index value
++	uint32_t bot_idx = 0; // RR3: lowest index used, client arrays are copied only from here
+ 	if (!is_full_vbo && !top_idx) {
++		uint32_t low = 0xFFFFFFFF;
+ 		if ((index_type & 1) == 0)
+ 		{
+ 			for (int i = 0; i < count; i++) {
+ 				if (idx_buf[i] > top_idx) {
+ 					top_idx = idx_buf[i];
+ 				}
++				if (idx_buf[i] < low) {
++					low = idx_buf[i];
++				}
+ 			}
+ 		}
+ 		else
+@@ -1310,9 +1316,14 @@ GLboolean _glDrawElements_CustomShadersIMPL(uint16_t *idx_buf, GLsizei count, ui
+ 				if (_idx_buf[i] > top_idx) {
+ 					top_idx = _idx_buf[i];
+ 				}
++				if (_idx_buf[i] < low) {
++					low = _idx_buf[i];
++				}
+ 			}
+ 		}
+ 		top_idx += base_idx + 1;
++		if (vgl_index_range_opt && count > 0)
++			bot_idx = low + base_idx;
+ 	}
+ 
+ #ifdef STRICT_DRAW_COMPLIANCE
+@@ -1355,8 +1366,9 @@ GLboolean _glDrawElements_CustomShadersIMPL(uint16_t *idx_buf, GLsizei count, ui
+ 			} else
+ #endif
+ 			{
+-				ptrs[0] = gpu_alloc_mapped_temp(top_idx * streams[0].stride);
+-				vgl_fast_memcpy(ptrs[0], (void *)cur_vao->vertex_attrib_offsets[p->attr_map[0]], top_idx * streams[0].stride);
++				ptrs[0] = gpu_alloc_mapped_temp((top_idx - bot_idx) * streams[0].stride);
++				vgl_fast_memcpy(ptrs[0], (uint8_t *)cur_vao->vertex_attrib_offsets[p->attr_map[0]] + bot_idx * streams[0].stride, (top_idx - bot_idx) * streams[0].stride);
++				ptrs[0] = (uint8_t *)ptrs[0] - bot_idx * streams[0].stride;
+ 			}
+ 			for (int i = 0; i < p->attr_num; i++) {
+ 				uint8_t attr_idx = p->attr_map[i];
+@@ -1368,7 +1380,15 @@ GLboolean _glDrawElements_CustomShadersIMPL(uint16_t *idx_buf, GLsizei count, ui
+ 		for (int i = 0; i < p->attr_num; i++) {
+ 			uint8_t attr_idx = p->attr_map[i];
+ 			attributes[i].regIndex = p->attr[attr_idx].regIndex;
+-			handle_unpacked_attrib(0, top_idx);
++			if (bot_idx && (cur_vao->vertex_attrib_state & (1 << attr_idx)) && !cur_vao->vertex_attrib_vbo[attr_idx]) {
++				// RR3: copy only the vertices really referenced by the indices
++				ptrs[i] = gpu_alloc_mapped_temp((top_idx - bot_idx) * streams[i].stride);
++				vgl_fast_memcpy(ptrs[i], (uint8_t *)cur_vao->vertex_attrib_offsets[attr_idx] + bot_idx * streams[i].stride, (top_idx - bot_idx) * streams[i].stride);
++				ptrs[i] = (uint8_t *)ptrs[i] - bot_idx * streams[i].stride;
++				attributes[i].offset = 0;
++			} else {
++				handle_unpacked_attrib(0, top_idx);
++			}
+ 		}
+ 	}
+ #endif
