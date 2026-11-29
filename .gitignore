@@ -1,0 +1,13 @@
+build/
+*.log
+
+# third-party libraries, fetched at build time
+lib/falso_jni/
+lib/so_util/
+lib/falso_ndk/
+lib/vitagl/
+
+# never commit game files
+*.so
+*.obb
+*.apk
