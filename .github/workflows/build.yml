@@ -1,0 +1,95 @@
+name: Build VPK
+
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    container:
+      image: vitasdk/vitasdk-softfp:latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Mark workspace as safe for git
+        shell: bash
+        run: git config --global --add safe.directory '*'
+
+      - name: Fetch third-party libraries (pinned commits)
+        shell: bash
+        run: |
+          set -euo pipefail
+          fetch() { # url dir commit
+            mkdir -p "$2"
+            git -C "$2" init -q
+            git -C "$2" fetch -q --depth 1 "$1" "$3"
+            git -C "$2" checkout -q FETCH_HEAD
+            rm -rf "$2/.git"
+          }
+          fetch https://github.com/v-atamanenko/FalsoJNI lib/falso_jni 083d5a07e025c6dfbb54ac68fd1acf696c23a86c
+          fetch https://github.com/Rinnegatamante/so_util lib/so_util c4732373e33d808cd885dec3c2c75302cc4c739b
+          fetch https://github.com/elliencode/FalsoNDK    lib/falso_ndk 7dceb3bb34de5c71a3c5b98ed30c57a0eb53c73a
+          fetch https://github.com/Rinnegatamante/vitaGL  lib/vitagl    9c23758ff17893db63887f95e9a4d9350c986d88
+          ls lib
+
+      - name: Patch vitaGL (call sceGxmSetViewport directly)
+        shell: bash
+        run: |
+          set -euo pipefail
+          # With this toolchain the softfp->hardfp viewport wrapper sends wrong
+          # values to the GPU (black screen). Tested on hardware: the direct
+          # call works.
+          sed -i 's/#define vglSetViewport sceGxmSetViewport_sfp/#define vglSetViewport sceGxmSetViewport/' lib/vitagl/source/shared.h
+          grep -n "define vglSetViewport" lib/vitagl/source/shared.h
+
+      - name: Patch vitaGL (patches/ folder)
+        shell: bash
+        run: |
+          set -euo pipefail
+          # vitagl-index-range.patch: with client-side vertex arrays, copy only
+          # the vertices the indices really use (huge speed-up in races).
+          for p in patches/vitagl-*.patch; do
+            echo "Applying $p"
+            git apply --directory=lib/vitagl "$p"
+          done
+          grep -n "vgl_index_range_opt" lib/vitagl/source/custom_shaders.c | head -3
+
+      - name: Show toolchain
+        shell: bash
+        run: |
+          echo "VITASDK=${VITASDK:-<unset>}"
+          ls "${VITASDK:-/usr/local/vitasdk}/bin" | head -30 || true
+          which cmake make git vdpm || true
+
+      - name: Build
+        shell: bash
+        run: |
+          set -o pipefail
+          export VITASDK="${VITASDK:-/usr/local/vitasdk}"
+          export PATH="$VITASDK/bin:$PATH"
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release 2>&1 | tee cmake.log
+          cmake --build build -j"$(nproc)" 2>&1 | tee build.log
+
+      - name: Upload VPK
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: reckless_racing_3_vpk
+          path: build/*.vpk
+
+      - name: Upload debug ELF (for crash dump analysis)
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: debug_elf
+          path: build/so_loader
+
+      - name: Upload logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build_logs
+          path: |
+            cmake.log
+            build.log
